@@ -408,7 +408,46 @@ jobs:
                       boostBtn.setEnabled(true);
                       boostInfo.setText(freed > 0 ? "Freed " + freed + " MB of RAM"
                               : "Already running lean");
-                      
+                      updateStats();
+                  }, 1500);
+              }
+
+              // ---------- helpers ----------
+              private GradientDrawable shape(int color, int radiusDp) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(dp(radiusDp));
+                  return g;
+              }
+
+              private Drawable ripple(int fill, int radiusDp) {
+                  return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
+                          shape(fill, radiusDp), shape(Color.WHITE, radiusDp));
+              }
+
+              private LinearLayout.LayoutParams weight(int unused) {
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  p.setMargins(dp(4), dp(4), dp(4), dp(4));
+                  return p;
+              }
+
+              private TextView text(String s, int sp, int color, boolean bold) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(sp);
+                  t.setTextColor(color);
+                  if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+                  return t;
+              }
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              @Override protected void onResume() { super.onResume(); handler.post(tick); }
+              @Override protected void onPause() { super.onPause(); handler.removeCallbacks(tick); }
+          }
+          EOF_FILE
       - name: Build
         run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
