@@ -2,6 +2,8 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -406,5 +408,4 @@ jobs:
                       boostBtn.setEnabled(true);
                       boostInfo.setText(freed > 0 ? "Freed " + freed + " MB of RAM"
                               : "Already running lean");
-                      updateStats();
-                
+                      
