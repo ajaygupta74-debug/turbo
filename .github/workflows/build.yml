@@ -51,6 +51,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
               <queries>
                   <intent>
                       <action android:name="android.intent.action.MAIN" />
@@ -82,135 +83,328 @@ jobs:
           import android.content.pm.ApplicationInfo;
           import android.content.pm.PackageManager;
           import android.content.pm.ResolveInfo;
+          import android.content.res.ColorStateList;
+          import android.graphics.Canvas;
           import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.RectF;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.RippleDrawable;
           import android.os.BatteryManager;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
           import android.provider.Settings;
+          import android.text.TextUtils;
           import android.view.Gravity;
-          import android.widget.Button;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.ImageView;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
           import android.widget.TextView;
 
+          import java.util.ArrayList;
+          import java.util.Collections;
           import java.util.List;
+          import java.util.Locale;
 
           public class MainActivity extends Activity {
-              private TextView stats;
+              private static final int BG_TOP = 0xFF0B0F1A;
+              private static final int BG_BOTTOM = 0xFF1B1033;
+              private static final int ORANGE = 0xFFFF7A18;
+              private static final int GREEN = 0xFF2EE59D;
+              private static final int AMBER = 0xFFFFB020;
+              private static final int RED = 0xFFFF4D5E;
+              private static final int CYAN = 0xFF38BDF8;
+              private static final int MUTED = 0xFF9AA3B5;
+
+              private GaugeView ramGauge, batGauge, tempGauge;
+              private TextView boostBtn, boostInfo;
               private final Handler handler = new Handler(Looper.getMainLooper());
               private final Runnable tick = new Runnable() {
                   @Override public void run() {
                       updateStats();
-                      handler.postDelayed(this, 1000);
+                      handler.postDelayed(this, 2000);
                   }
               };
 
+              static class Game {
+                  String label, pkg;
+                  Drawable icon;
+              }
+
+              // ---------- circular gauge ----------
+              static class GaugeView extends View {
+                  private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private final Paint arc = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private final Paint big = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private final Paint small = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private final RectF rect = new RectF();
+                  private final float d;
+                  private float value;
+                  private String center = "", label = "";
+
+                  GaugeView(Context c) {
+                      super(c);
+                      d = c.getResources().getDisplayMetrics().density;
+                      track.setStyle(Paint.Style.STROKE);
+                      track.setStrokeWidth(8 * d);
+                      track.setColor(0x22FFFFFF);
+                      arc.setStyle(Paint.Style.STROKE);
+                      arc.setStrokeWidth(8 * d);
+                      arc.setStrokeCap(Paint.Cap.ROUND);
+                      big.setColor(Color.WHITE);
+                      big.setTextSize(16 * d);
+                      big.setTextAlign(Paint.Align.CENTER);
+                      big.setTypeface(Typeface.DEFAULT_BOLD);
+                      small.setColor(MUTED);
+                      small.setTextSize(11 * d);
+                      small.setTextAlign(Paint.Align.CENTER);
+                  }
+
+                  void set(float v, int color, String centerText, String labelText) {
+                      value = Math.max(0f, Math.min(1f, v));
+                      arc.setColor(color);
+                      center = centerText;
+                      label = labelText;
+                      invalidate();
+                  }
+
+                  @Override protected void onMeasure(int w, int h) {
+                      int size = MeasureSpec.getSize(w);
+                      setMeasuredDimension(size, (int) (size * 1.15f));
+                  }
+
+                  @Override protected void onDraw(Canvas c) {
+                      float sw = 8 * d;
+                      float dia = getWidth() - 28 * d;
+                      float left = 14 * d, top = 12 * d;
+                      rect.set(left + sw / 2, top + sw / 2, left + dia - sw / 2, top + dia - sw / 2);
+                      c.drawArc(rect, 0, 360, false, track);
+                      c.drawArc(rect, -90, 360 * value, false, arc);
+                      float cx = getWidth() / 2f;
+                      c.drawText(center, cx, top + dia / 2 + big.getTextSize() / 3, big);
+                      c.drawText(label, cx, top + dia + 18 * d, small);
+                  }
+              }
+
+              // ---------- UI ----------
               @Override protected void onCreate(Bundle b) {
                   super.onCreate(b);
-                  int pad = dp(16);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(pad, pad * 2, pad, pad);
-                  root.setBackgroundColor(Color.rgb(18, 18, 24));
-
-                  TextView title = text("GAME TURBO", 26, Color.rgb(255, 120, 40));
-                  title.setGravity(Gravity.CENTER);
-                  root.addView(title);
-
-                  stats = text("", 15, Color.WHITE);
-                  stats.setPadding(0, pad, 0, pad);
-                  root.addView(stats);
-
-                  root.addView(button("Do Not Disturb settings", v ->
-                      open(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)));
-                  root.addView(button("Battery saver / performance", v ->
-                      open(Settings.ACTION_BATTERY_SAVER_SETTINGS)));
-                  root.addView(button("Manage running apps", v ->
-                      open(Settings.ACTION_APPLICATION_SETTINGS)));
-
-                  TextView head = text("Your games", 18, Color.rgb(255, 120, 40));
-                  head.setPadding(0, pad, 0, dp(6));
-                  root.addView(head);
-                  addGames(root);
+                  getWindow().setStatusBarColor(BG_TOP);
+                  getWindow().setNavigationBarColor(BG_BOTTOM);
 
                   ScrollView sv = new ScrollView(this);
+                  GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                          new int[]{BG_TOP, BG_BOTTOM});
+                  sv.setBackground(bg);
+                  sv.setFillViewport(true);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(14), dp(10), dp(14), dp(24));
                   sv.addView(root);
+
+                  // header
+                  TextView title = text("GAME TURBO", 28, ORANGE, true);
+                  title.setLetterSpacing(0.12f);
+                  title.setGravity(Gravity.CENTER);
+                  root.addView(title, new LinearLayout.LayoutParams(-1, -2));
+                  TextView sub = text("Ready to play", 13, MUTED, false);
+                  sub.setGravity(Gravity.CENTER);
+                  sub.setPadding(0, dp(2), 0, dp(14));
+                  root.addView(sub, new LinearLayout.LayoutParams(-1, -2));
+
+                  // gauges
+                  LinearLayout gaugeRow = new LinearLayout(this);
+                  gaugeRow.setOrientation(LinearLayout.HORIZONTAL);
+                  ramGauge = new GaugeView(this);
+                  batGauge = new GaugeView(this);
+                  tempGauge = new GaugeView(this);
+                  gaugeRow.addView(gaugeCard(ramGauge), weight(0));
+                  gaugeRow.addView(gaugeCard(batGauge), weight(0));
+                  gaugeRow.addView(gaugeCard(tempGauge), weight(0));
+                  root.addView(gaugeRow, new LinearLayout.LayoutParams(-1, -2));
+
+                  // boost button
+                  boostBtn = text("⚡  BOOST", 22, Color.WHITE, true);
+                  boostBtn.setGravity(Gravity.CENTER);
+                  boostBtn.setLetterSpacing(0.08f);
+                  GradientDrawable bgBoost = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                          new int[]{0xFFFF7A18, 0xFFFF3D54});
+                  bgBoost.setCornerRadius(dp(30));
+                  boostBtn.setBackground(new RippleDrawable(ColorStateList.valueOf(0x44FFFFFF), bgBoost, null));
+                  boostBtn.setClickable(true);
+                  boostBtn.setOnClickListener(v -> boost());
+                  LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, dp(64));
+                  bp.setMargins(dp(4), dp(14), dp(4), dp(6));
+                  root.addView(boostBtn, bp);
+
+                  boostInfo = text("Closes background apps to free up RAM", 12, MUTED, false);
+                  boostInfo.setGravity(Gravity.CENTER);
+                  root.addView(boostInfo, new LinearLayout.LayoutParams(-1, -2));
+
+                  // quick tools
+                  LinearLayout tools = new LinearLayout(this);
+                  tools.setOrientation(LinearLayout.HORIZONTAL);
+                  tools.setPadding(0, dp(14), 0, 0);
+                  tools.addView(chip("🔕", "Do Not\nDisturb", Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS), weight(0));
+                  tools.addView(chip("🔋", "Battery\nsaver", Settings.ACTION_BATTERY_SAVER_SETTINGS), weight(0));
+                  tools.addView(chip("📱", "Manage\napps", Settings.ACTION_APPLICATION_SETTINGS), weight(0));
+                  root.addView(tools, new LinearLayout.LayoutParams(-1, -2));
+
+                  // games
+                  List<Game> games = loadGames();
+                  TextView head = text("YOUR GAMES  ·  " + games.size(), 14, ORANGE, true);
+                  head.setLetterSpacing(0.1f);
+                  head.setPadding(dp(6), dp(22), 0, dp(8));
+                  root.addView(head, new LinearLayout.LayoutParams(-1, -2));
+
+                  if (games.isEmpty()) {
+                      TextView none = text("No games detected on this phone.", 14, MUTED, false);
+                      none.setPadding(dp(6), 0, 0, 0);
+                      root.addView(none);
+                  }
+                  for (int i = 0; i < games.size(); i += 3) {
+                      LinearLayout row = new LinearLayout(this);
+                      row.setOrientation(LinearLayout.HORIZONTAL);
+                      for (int j = 0; j < 3; j++) {
+                          if (i + j < games.size()) {
+                              row.addView(gameCell(games.get(i + j)), weight(0));
+                          } else {
+                              View spacer = new View(this);
+                              row.addView(spacer, weight(0));
+                          }
+                      }
+                      root.addView(row, new LinearLayout.LayoutParams(-1, -2));
+                  }
+
                   setContentView(sv);
               }
 
-              private void addGames(LinearLayout root) {
-                  PackageManager pm = getPackageManager();
+              private View gaugeCard(GaugeView g) {
+                  LinearLayout card = new LinearLayout(this);
+                  card.setBackground(shape(0x14FFFFFF, 20));
+                  card.addView(g, new LinearLayout.LayoutParams(-1, -2));
+                  return card;
+              }
+
+              private View chip(String emoji, String label, final String action) {
+                  TextView t = text(emoji + "\n" + label, 12, Color.WHITE, false);
+                  t.setGravity(Gravity.CENTER);
+                  t.setPadding(dp(6), dp(12), dp(6), dp(12));
+                  t.setBackground(ripple(0x14FFFFFF, 18));
+                  t.setClickable(true);
+                  t.setOnClickListener(v -> {
+                      try { startActivity(new Intent(action)); } catch (Exception ignored) { }
+                  });
+                  return t;
+              }
+
+              private View gameCell(final Game g) {
+                  LinearLayout cell = new LinearLayout(this);
+                  cell.setOrientation(LinearLayout.VERTICAL);
+                  cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                  cell.setPadding(dp(8), dp(14), dp(8), dp(12));
+                  cell.setBackground(ripple(0x14FFFFFF, 18));
+                  cell.setClickable(true);
+                  cell.setOnClickListener(v -> {
+                      Intent launch = getPackageManager().getLaunchIntentForPackage(g.pkg);
+                      if (launch != null) startActivity(launch);
+                  });
+                  ImageView iv = new ImageView(this);
+                  iv.setImageDrawable(g.icon);
+                  cell.addView(iv, new LinearLayout.LayoutParams(dp(56), dp(56)));
+                  TextView t = text(g.label, 12, Color.WHITE, false);
+                  t.setGravity(Gravity.CENTER);
+                  t.setMaxLines(2);
+                  t.setEllipsize(TextUtils.TruncateAt.END);
+                  t.setPadding(0, dp(8), 0, 0);
+                  cell.addView(t, new LinearLayout.LayoutParams(-1, -2));
+                  return cell;
+              }
+
+              // ---------- data ----------
+              private List<ResolveInfo> launcherApps() {
                   Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-                  List<ResolveInfo> apps = pm.queryIntentActivities(i, 0);
-                  int found = 0;
-                  for (ResolveInfo ri : apps) {
+                  return getPackageManager().queryIntentActivities(i, 0);
+              }
+
+              @SuppressWarnings("deprecation")
+              private List<Game> loadGames() {
+                  PackageManager pm = getPackageManager();
+                  List<Game> out = new ArrayList<>();
+                  for (ResolveInfo ri : launcherApps()) {
                       ApplicationInfo ai = ri.activityInfo.applicationInfo;
-                      boolean game = Build.VERSION.SDK_INT >= 26
-                              && ai.category == ApplicationInfo.CATEGORY_GAME;
+                      boolean game = (ai.flags & ApplicationInfo.FLAG_IS_GAME) != 0
+                              || (Build.VERSION.SDK_INT >= 26 && ai.category == ApplicationInfo.CATEGORY_GAME);
                       if (!game) continue;
-                      final String pkg = ai.packageName;
-                      root.addView(button("▶  " + ri.loadLabel(pm), v -> {
-                          Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
-                          if (launch != null) startActivity(launch);
-                      }));
-                      found++;
+                      Game g = new Game();
+                      g.pkg = ai.packageName;
+                      g.label = String.valueOf(ri.loadLabel(pm));
+                      g.icon = ri.loadIcon(pm);
+                      out.add(g);
                   }
-                  if (found == 0) {
-                      root.addView(text("No games detected.", 15, Color.LTGRAY));
-                  }
+                  Collections.sort(out, (a, c) -> a.label.compareToIgnoreCase(c.label));
+                  return out;
+              }
+
+              private long freeMb() {
+                  ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                  ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                  am.getMemoryInfo(mi);
+                  return mi.availMem / (1024 * 1024);
               }
 
               private void updateStats() {
                   ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
                   ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                   am.getMemoryInfo(mi);
-                  long totalMb = mi.totalMem / (1024 * 1024);
-                  long freeMb = mi.availMem / (1024 * 1024);
+                  float freeFrac = mi.totalMem == 0 ? 0 : (float) mi.availMem / mi.totalMem;
+                  int ramColor = freeFrac > 0.35f ? GREEN : (freeFrac > 0.18f ? AMBER : RED);
+                  ramGauge.set(freeFrac, ramColor,
+                          String.format(Locale.US, "%.1f GB", mi.availMem / 1073741824f), "RAM free");
 
                   Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-                  int level = 0, scale = 100, temp = 0;
+                  int level = 0, scale = 100, temp = 0, status = 0;
                   if (bat != null) {
                       level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
                       scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
                       temp = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+                      status = bat.getIntExtra(BatteryManager.EXTRA_STATUS, 0);
                   }
-                  stats.setText("RAM free: " + freeMb + " / " + totalMb + " MB\n"
-                          + "Battery: " + (level * 100 / scale) + "%\n"
-                          + "Temperature: " + (temp / 10f) + " °C");
+                  int pct = level * 100 / Math.max(1, scale);
+                  boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+                          || status == BatteryManager.BATTERY_STATUS_FULL;
+                  int batColor = charging ? CYAN : (pct > 40 ? GREEN : (pct > 20 ? AMBER : RED));
+                  batGauge.set(pct / 100f, batColor, pct + "%", charging ? "Charging" : "Battery");
+
+                  float c = temp / 10f;
+                  int tColor = c < 38 ? GREEN : (c < 43 ? AMBER : RED);
+                  tempGauge.set(c / 60f, tColor, String.format(Locale.US, "%.1f°C", c),
+                          c < 38 ? "Cool" : (c < 43 ? "Warm" : "Hot"));
               }
 
-              private void open(String action) {
-                  try { startActivity(new Intent(action)); } catch (Exception ignored) { }
-              }
-
-              private Button button(String label, android.view.View.OnClickListener l) {
-                  Button btn = new Button(this);
-                  btn.setText(label);
-                  btn.setAllCaps(false);
-                  btn.setOnClickListener(l);
-                  return btn;
-              }
-
-              private TextView text(String s, int sp, int color) {
-                  TextView t = new TextView(this);
-                  t.setText(s);
-                  t.setTextSize(sp);
-                  t.setTextColor(color);
-                  return t;
-              }
-
-              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
-
-              @Override protected void onResume() { super.onResume(); handler.post(tick); }
-              @Override protected void onPause() { super.onPause(); handler.removeCallbacks(tick); }
-          }
-          EOF_FILE
-      - name: Build
-        run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: GameTurbo-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          
+              private void boost() {
+                  boostBtn.setEnabled(false);
+                  boostBtn.setText("BOOSTING…");
+                  final long before = freeMb();
+                  ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                  for (ResolveInfo ri : launcherApps()) {
+                      ApplicationInfo ai = ri.activityInfo.applicationInfo;
+                      if (ai.packageName.equals(getPackageName())) continue;
+                      if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                      try { am.killBackgroundProcesses(ai.packageName); } catch (Exception ignored) { }
+                  }
+                  handler.postDelayed(() -> {
+                      long freed = Math.max(0, freeMb() - before);
+                      boostBtn.setText("⚡  BOOST");
+                      boostBtn.setEnabled(true);
+                      boostInfo.setText(freed > 0 ? "Freed " + freed + " MB of RAM"
+                              : "Already running lean");
+                      updateStats();
+                
