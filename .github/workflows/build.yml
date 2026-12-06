@@ -409,3 +409,14 @@ jobs:
                       boostInfo.setText(freed > 0 ? "Freed " + freed + " MB of RAM"
                               : "Already running lean");
                       
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameTurbo-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Game Turbo v${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
